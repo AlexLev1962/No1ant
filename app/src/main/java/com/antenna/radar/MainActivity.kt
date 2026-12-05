@@ -10,10 +10,14 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
@@ -23,7 +27,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -101,7 +108,7 @@ fun AntennaRadarApp(vm: AntennaViewModel = viewModel()) {
                 )
             }
             when (selectedTab) {
-                0 -> SearchScreen(vm, searchResults)
+                0 -> SearchScreen(vm, searchResults, isLoading)
                 1 -> TrendsScreen(trends, searchResults)
                 2 -> SavedDatabaseScreen(vm, savedPapers)
                 3 -> SettingsScreen(vm)
@@ -111,13 +118,26 @@ fun AntennaRadarApp(vm: AntennaViewModel = viewModel()) {
 }
 
 @Composable
-fun SearchScreen(vm: AntennaViewModel, results: List<AntennaPaper>) {
+fun SearchScreen(vm: AntennaViewModel, results: List<AntennaPaper>, isLoading: Boolean) {
     var query by remember { mutableStateOf("microwave phased array antenna") }
     var yearFrom by remember { mutableIntStateOf(2006) }
     var yearTo by remember { mutableIntStateOf(2026) }
     var useOpenAlex by remember { mutableStateOf(true) }
     var useArxiv by remember { mutableStateOf(true) }
     var useCrossref by remember { mutableStateOf(false) }
+
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+
+    val runSearch = {
+        val cleanQuery = query.replace("\n", " ").trim()
+        if (cleanQuery.isNotEmpty() && (useOpenAlex || useArxiv || useCrossref)) {
+            query = cleanQuery
+            keyboard?.hide()
+            focusManager.clearFocus()
+            vm.search(cleanQuery, yearFrom, yearTo, useOpenAlex, useArxiv, useCrossref)
+        }
+    }
 
     val presets = listOf(
         "ФАР / Phased Array" to "microwave phased array antenna",
@@ -134,19 +154,38 @@ fun SearchScreen(vm: AntennaViewModel, results: List<AntennaPaper>) {
         item {
             OutlinedTextField(
                 value = query,
-                onValueChange = { query = it },
+                onValueChange = { query = it.replace("\n", "") },
                 label = { Text("Запрос (англ. для OpenAlex / arXiv)") },
+                singleLine = true,
+                trailingIcon = {
+                    if (query.isNotEmpty()) {
+                        IconButton(onClick = { query = "" }) {
+                            Icon(Icons.Default.Clear, contentDescription = "Очистить")
+                        }
+                    }
+                },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(
+                    onSearch = { runSearch() },
+                    onDone = { runSearch() }
+                ),
                 modifier = Modifier.fillMaxWidth()
             )
             Spacer(Modifier.height(8.dp))
-            Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 presets.forEach { (label, q) ->
                     AssistChip(onClick = { query = q }, label = { Text(label) })
                 }
             }
             Spacer(Modifier.height(6.dp))
             Text("Годы: $yearFrom – $yearTo", style = MaterialTheme.typography.labelMedium)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 FilterChip(selected = yearFrom == 2006, onClick = { yearFrom = 2006; yearTo = 2026 }, label = { Text("20 лет (2006–2026)") })
                 FilterChip(selected = yearFrom == 2021, onClick = { yearFrom = 2021; yearTo = 2026 }, label = { Text("5 лет") })
                 FilterChip(selected = yearFrom == 2025, onClick = { yearFrom = 2025; yearTo = 2026 }, label = { Text("Новые") })
@@ -157,13 +196,14 @@ fun SearchScreen(vm: AntennaViewModel, results: List<AntennaPaper>) {
                 FilterChip(selected = useCrossref, onClick = { useCrossref = !useCrossref }, label = { Text("Crossref") })
             }
             Button(
-                onClick = { vm.search(query, yearFrom, yearTo, useOpenAlex, useArxiv, useCrossref) },
+                onClick = { runSearch() },
+                enabled = !isLoading && query.isNotBlank() && (useOpenAlex || useArxiv || useCrossref),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text("Искать и извлечь параметры")
+                Text(if (isLoading) "Идёт поиск..." else "Искать и извлечь параметры")
             }
         }
-        items(results, key = { it.id }) { paper ->
+        itemsIndexed(results, key = { idx, paper -> "${idx}_${paper.id}" }) { _, paper ->
             PaperCard(paper = paper, onSave = { vm.analyzeAndSave(paper) })
         }
     }
@@ -191,13 +231,13 @@ fun PaperCard(
                 if (paper.doiUrl.isNotBlank()) {
                     TextButton(onClick = {
                         ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(paper.doiUrl)))
-                    }) { Text("Открыть DOI/PDF") }
+                    }) { Text("Открыть DOI/PDF", maxLines = 1) }
                 }
                 onSave?.let {
-                    FilledTonalButton(onClick = it) { Text("Анализ и в базу") }
+                    FilledTonalButton(onClick = it) { Text("В базу", maxLines = 1) }
                 }
                 onDelete?.let {
-                    TextButton(onClick = it) { Text("Удалить") }
+                    TextButton(onClick = it) { Text("Удалить", maxLines = 1) }
                 }
             }
         }
