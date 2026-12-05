@@ -65,7 +65,7 @@ object ExportHelper {
     }
 
     private fun csvEscape(value: String): String {
-        val clean = value.replace(""", """").replace("\n", " ")
-        return ""$clean""
+       val clean = value.replace("\"", "\"\"").replace("\n", " ")
+     return "\"$clean\""
     }
 }
